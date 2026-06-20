@@ -1,6 +1,9 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { useCallback } from "react"
 import { opencodeClient } from "@/lib/opencode/client"
+import { sendExternalAgentMessage, resolveSessionAgentBackendId } from "@/lib/agentBackendDispatch"
+import { usesOpenCodeRuntime } from "@/lib/agentBackendCapabilities"
+import { useSelectionStore } from "./selection-store"
 import { useDirectoryStore, useSyncDirectory } from "./sync-context"
 import { useSync } from "./use-sync"
 
@@ -80,6 +83,25 @@ export function usePromptSubmit() {
       })
 
       try {
+        const agentBackendId = resolveSessionAgentBackendId(
+          input.sessionID,
+          useSelectionStore.getState().getSessionAgentBackend(input.sessionID),
+        )
+
+        if (!usesOpenCodeRuntime(agentBackendId)) {
+          if (input.command) {
+            throw new Error(`Slash commands are not supported for ${agentBackendId}`)
+          }
+          await sendExternalAgentMessage({
+            backendId: agentBackendId,
+            sessionId: input.sessionID,
+            directory,
+            prompt: input.text,
+            userMessageId: messageID,
+          })
+          return true
+        }
+
         if (input.command) {
           // Slash command
           await opencodeClient.sendCommand({

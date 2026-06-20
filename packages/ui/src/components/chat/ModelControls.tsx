@@ -38,6 +38,8 @@ import { useIsTextTruncated } from '@/hooks/useIsTextTruncated';
 import { formatEffortLabel, getCycledPrimaryAgentName, type MobileControlsPanel } from './mobileControlsUtils';
 import { getCurrentIntlLocale, useI18n } from '@/lib/i18n';
 import { useOpenCodeReadiness } from '@/hooks/useOpenCodeReadiness';
+import { AgentBackendSelector } from '@/components/chat/AgentBackendSelector';
+import { usesOpenCodeRuntime } from '@/lib/agentBackendCapabilities';
 import { eventMatchesShortcut, getEffectiveShortcutCombo, normalizeCombo } from '@/lib/shortcuts';
 import { markStartupTrace } from '@/lib/startupTrace';
 
@@ -339,6 +341,13 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const getAgentModelForSession = useSelectionStore((state) => state.getAgentModelForSession);
     const saveAgentModelVariantForSession = useSelectionStore((state) => state.saveAgentModelVariantForSession);
     const getAgentModelVariantForSession = useSelectionStore((state) => state.getAgentModelVariantForSession);
+    const getSessionAgentBackend = useSelectionStore((state) => state.getSessionAgentBackend);
+    const draftAgentBackendId = useSessionUIStore((state) => state.newSessionDraft.agentBackendId);
+    const draftOpen = useSessionUIStore((state) => state.newSessionDraft.open);
+    const activeAgentBackendId = draftOpen
+        ? (draftAgentBackendId ?? useSelectionStore.getState().getDefaultAgentBackend())
+        : (currentSessionId ? getSessionAgentBackend(currentSessionId) : useSelectionStore.getState().getDefaultAgentBackend());
+    const showOpenCodeModelControls = usesOpenCodeRuntime(activeAgentBackendId);
 
     const contextHydrated = useContextStore((state) => state.hasHydrated);
 
@@ -2846,6 +2855,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     return (
         <>
             <div className={inlineClassName}>
+                <AgentBackendSelector sessionId={currentSessionId} className="mr-1" />
                 <div
                     className={cn(
                         'flex items-center min-w-0 flex-1 justify-end',
@@ -2853,9 +2863,9 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         isMobile && 'overflow-hidden'
                     )}
                 >
-                    {renderVariantSelector()}
-                    {renderModelSelector()}
-                    {renderAgentSelector()}
+                    {showOpenCodeModelControls ? renderVariantSelector() : null}
+                    {showOpenCodeModelControls ? renderModelSelector() : null}
+                    {showOpenCodeModelControls ? renderAgentSelector() : null}
                 </div>
             </div>
 

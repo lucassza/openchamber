@@ -6,6 +6,8 @@
 import { create } from "zustand"
 import { persist, createJSONStorage } from "zustand/middleware"
 import { getSafeStorage } from "@/stores/utils/safeStorage"
+import type { AgentBackendId } from "@/lib/agentBackendCapabilities"
+import { DEFAULT_AGENT_BACKEND_ID } from "@/lib/agentBackendCapabilities"
 
 type ModelSelection = { providerId: string; modelId: string }
 type LastUsedProvider = { providerID: string; modelID: string }
@@ -14,14 +16,18 @@ type PersistedSelectionState = {
   sessionModelSelections?: [string, ModelSelection][]
   sessionAgentSelections?: [string, string][]
   sessionAgentModelSelections?: AgentModelSelectionEntries
+  sessionAgentBackendSelections?: [string, AgentBackendId][]
   lastUsedProvider?: LastUsedProvider | null
+  defaultAgentBackend?: AgentBackendId
 }
 
 export type SelectionState = {
   sessionModelSelections: Map<string, ModelSelection>
   sessionAgentSelections: Map<string, string>
   sessionAgentModelSelections: Map<string, Map<string, ModelSelection>>
+  sessionAgentBackendSelections: Map<string, AgentBackendId>
   lastUsedProvider: LastUsedProvider | null
+  defaultAgentBackend: AgentBackendId
 
   saveSessionModelSelection: (sessionId: string, providerId: string, modelId: string) => void
   getSessionModelSelection: (sessionId: string) => { providerId: string; modelId: string } | null
@@ -31,6 +37,10 @@ export type SelectionState = {
   getAgentModelForSession: (sessionId: string, agentName: string) => { providerId: string; modelId: string } | null
   saveAgentModelVariantForSession: (sessionId: string, agentName: string, providerId: string, modelId: string, variant: string | undefined) => void
   getAgentModelVariantForSession: (sessionId: string, agentName: string, providerId: string, modelId: string) => string | undefined
+  saveSessionAgentBackend: (sessionId: string, agentBackendId: AgentBackendId) => void
+  getSessionAgentBackend: (sessionId: string) => AgentBackendId
+  setDefaultAgentBackend: (agentBackendId: AgentBackendId) => void
+  getDefaultAgentBackend: () => AgentBackendId
 }
 
 const isPersistedSelectionState = (state: unknown): state is PersistedSelectionState => (
@@ -49,7 +59,9 @@ export const useSelectionStore = create<SelectionState>()(
       sessionModelSelections: new Map(),
       sessionAgentSelections: new Map(),
       sessionAgentModelSelections: new Map(),
+      sessionAgentBackendSelections: new Map(),
       lastUsedProvider: null,
+      defaultAgentBackend: DEFAULT_AGENT_BACKEND_ID,
 
       saveSessionModelSelection: (sessionId, providerId, modelId) =>
         set((s) => {
@@ -122,10 +134,25 @@ export const useSelectionStore = create<SelectionState>()(
         const key = `${providerId}/${modelId}`
         return agentModelVariantSelections.get(sessionId)?.get(agentName)?.get(key)
       },
+
+      saveSessionAgentBackend: (sessionId, agentBackendId) =>
+        set((s) => {
+          const map = new Map(s.sessionAgentBackendSelections)
+          map.delete(sessionId)
+          map.set(sessionId, agentBackendId)
+          return { sessionAgentBackendSelections: map }
+        }),
+
+      getSessionAgentBackend: (sessionId) =>
+        get().sessionAgentBackendSelections.get(sessionId) ?? get().defaultAgentBackend,
+
+      setDefaultAgentBackend: (agentBackendId) => set({ defaultAgentBackend: agentBackendId }),
+
+      getDefaultAgentBackend: () => get().defaultAgentBackend,
     }),
     {
       name: "selection-store",
-      version: 1,
+      version: 2,
       storage: createJSONStorage(() => getSafeStorage()),
       partialize: (state) => {
         // Convert Maps to arrays and slice to keep only the most recent MAX_PERSISTED_SESSIONS
@@ -134,12 +161,15 @@ export const useSelectionStore = create<SelectionState>()(
         const agentModels = Array.from(state.sessionAgentModelSelections.entries())
           .slice(-MAX_PERSISTED_SESSIONS)
           .map(([sessionId, agentMap]) => [sessionId, Array.from(agentMap.entries())])
+        const agentBackends = Array.from(state.sessionAgentBackendSelections.entries()).slice(-MAX_PERSISTED_SESSIONS)
 
         return {
           sessionModelSelections: models,
           sessionAgentSelections: agents,
           sessionAgentModelSelections: agentModels,
+          sessionAgentBackendSelections: agentBackends,
           lastUsedProvider: state.lastUsedProvider,
+          defaultAgentBackend: state.defaultAgentBackend,
         }
       },
       merge: (persistedState: unknown, currentState) => {
@@ -154,9 +184,11 @@ export const useSelectionStore = create<SelectionState>()(
         return {
           ...currentState,
           lastUsedProvider: persisted?.lastUsedProvider ?? currentState.lastUsedProvider,
+          defaultAgentBackend: persisted?.defaultAgentBackend ?? currentState.defaultAgentBackend,
           sessionModelSelections: new Map(persisted?.sessionModelSelections ?? []),
           sessionAgentSelections: new Map(persisted?.sessionAgentSelections ?? []),
           sessionAgentModelSelections: agentModelSelections,
+          sessionAgentBackendSelections: new Map(persisted?.sessionAgentBackendSelections ?? []),
         }
       },
       migrate: (persistedState: unknown) => {

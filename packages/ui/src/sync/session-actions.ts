@@ -24,8 +24,15 @@ import {
   getSessionMetadata,
   isReviewSession,
   withoutReviewSessionLink,
+  withAgentBackendId,
   type SessionMetadataRecord,
 } from "@/lib/sessionReviewMetadata"
+import {
+  createExternalAgentSession,
+  deleteExternalAgentSession,
+} from "@/lib/agentBackendDispatch"
+import { usesOpenCodeRuntime } from "@/lib/agentBackendCapabilities"
+import { useSelectionStore } from "./selection-store"
 
 const MESSAGE_REFETCH_LIMIT = 100
 const MESSAGE_REFETCH_SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
@@ -363,12 +370,42 @@ export async function createSession(
   directoryOverride?: string | null,
   parentID?: string | null,
   metadata?: Record<string, unknown>,
+  agentBackendId = useSelectionStore.getState().getDefaultAgentBackend(),
 ): Promise<Session | null> {
   try {
+    const targetDirectory = directoryOverride ?? dir()
+
+    if (!usesOpenCodeRuntime(agentBackendId)) {
+      const rawSession = await createExternalAgentSession(agentBackendId, {
+        title,
+        directory: targetDirectory,
+      })
+      if (!rawSession || typeof rawSession.id !== 'string') {
+        throw new Error('Failed to create external session')
+      }
+
+      const session = rawSession as Session
+      const sessionDirectory = (session as { directory?: string | null }).directory ?? targetDirectory ?? null
+      if (sessionDirectory) {
+        registerSessionDirectory(session.id, sessionDirectory)
+        const store = dirStoreForDirectory(sessionDirectory)
+        const current = store.getState()
+        if (!current.session.some((entry) => entry.id === session.id)) {
+          store.setState({ session: [...current.session, session] })
+        }
+      }
+
+      useSelectionStore.getState().saveSessionAgentBackend(session.id, agentBackendId)
+      useSessionUIStore.getState().setCurrentSession(session.id, sessionDirectory)
+      useSessionUIStore.getState().markSessionAsOpenChamberCreated(session.id)
+      useGlobalSessionsStore.getState().upsertSession(session)
+      return session
+    }
+
     const session = await opencodeClient.createSession({
       title,
       parentID: parentID ?? undefined,
-      metadata,
+      metadata: withAgentBackendId(metadata ?? {}, 'opencode'),
     }, directoryOverride ?? dir())
 
     const sessionDirectory = (session as { directory?: string | null }).directory ?? null
@@ -377,6 +414,7 @@ export async function createSession(
     if (sessionDirectory) {
       registerSessionDirectory(session.id, sessionDirectory)
     }
+    useSelectionStore.getState().saveSessionAgentBackend(session.id, 'opencode')
     useSessionUIStore.getState().setCurrentSession(session.id, sessionDirectory)
     useSessionUIStore.getState().markSessionAsOpenChamberCreated(session.id)
     useGlobalSessionsStore.getState().upsertSession(session)
@@ -476,6 +514,19 @@ export async function deleteSession(sessionId: string, _options?: Record<string,
   if (ui.currentSessionId === sessionId) {
     ui.setCurrentSession(null)
   }
+
+  if (sessionId.startsWith('ext_')) {
+    try {
+      await deleteExternalAgentSession(sessionId)
+      return true
+    } catch (error) {
+      console.error('[session-actions] deleteExternalSession failed', error)
+      restoreSessionListSnapshots(snapshots)
+      restoreGlobalSessionSnapshot(globalSnapshot)
+      return false
+    }
+  }
+
   try {
     await cleanupReviewMetadataBeforeDelete(sessionId, sessionDirectory)
     const deleted = await opencodeClient.deleteSession(sessionId, sessionDirectory)

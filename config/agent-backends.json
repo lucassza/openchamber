@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "defaultAgentBackend": "opencode",
+  "backends": [
+    "opencode",
+    "claude",
+    "cursor",
+    "codex",
+    "gemini"
+  ]
+}

@@ -1206,7 +1206,7 @@ async function main(options = {}) {
   const tunnelRuntimeContext = tunnelWiringRuntime.initialize(app, port);
   const { tunnelService, startTunnelWithNormalizedRequest } = tunnelRuntimeContext;
 
-  await featureRoutesRuntime.registerRoutes(app, {
+  const forkRouteDependencies = {
     crypto,
     fs,
     os,
@@ -1239,7 +1239,12 @@ async function main(options = {}) {
     scheduledTasksRuntime,
     getOpenChamberEventClients: () => uiOpenChamberEventClients,
     writeSseEvent,
-  });
+  };
+
+  await featureRoutesRuntime.registerRoutes(app, forkRouteDependencies);
+
+  const { registerForkExtensions } = await import('./fork-extensions.js');
+  await registerForkExtensions(app, forkRouteDependencies);
 
   const previewProxyRuntime = createPreviewProxyRuntime({
     crypto,
