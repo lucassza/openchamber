@@ -4,6 +4,7 @@ import { opencodeClient } from '@/lib/opencode/client';
 import { listGlobalSessionPages } from '@/stores/globalSessions';
 import { getReviewTransferDirection, type ReviewTransferDirection } from '@/lib/reviewFlow';
 import { getOriginalSessionID, getReviewSessionID } from '@/lib/sessionReviewMetadata';
+import { fetchExternalAgentSessions } from '@/lib/agentBackendDispatch';
 
 type GlobalSessionsStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -384,8 +385,21 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
           console.warn('[GlobalSessions] Failed to load archived sessions, preserving current snapshot:', archivedResult.reason);
         }
 
-        set((state) => applySnapshot(state, nextActiveSessions, nextArchivedSessions, 'ready'));
-        return { activeSessions: nextActiveSessions, archivedSessions: nextArchivedSessions };
+        let mergedActiveSessions = nextActiveSessions;
+        try {
+          const externalSessions = await fetchExternalAgentSessions();
+          if (externalSessions.length > 0) {
+            mergedActiveSessions = mergeSessionLists(
+              nextActiveSessions,
+              externalSessions as Session[],
+            );
+          }
+        } catch (error) {
+          console.warn('[GlobalSessions] Failed to merge external agent sessions:', error);
+        }
+
+        set((state) => applySnapshot(state, mergedActiveSessions, nextArchivedSessions, 'ready'));
+        return { activeSessions: mergedActiveSessions, archivedSessions: nextArchivedSessions };
       } catch (error) {
         const nextActiveSessions = mergeSessionLists(current.activeSessions, fallbackActive);
         const nextArchivedSessions = current.archivedSessions;

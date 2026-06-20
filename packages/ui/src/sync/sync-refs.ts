@@ -5,7 +5,7 @@
  * session-actions) use them to read child-store domain data without hooks.
  */
 
-import type { Config, OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import type { Config, Event, OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import type { ChildStoreManager } from "./child-store"
 import { getSessionMaterializationStatus } from "./materialization"
 import type { State } from "./types"
@@ -14,6 +14,7 @@ let _sdk: OpencodeClient | null = null
 let _childStores: ChildStoreManager | null = null
 let _directory: string = ""
 let _registerSessionDirectory: ((sessionID: string, directory: string) => void) | null = null
+let _applyDirectoryEvent: ((directory: string | null | undefined, event: Event) => void) | null = null
 const configListeners = new Set<(directory: string, config: Config) => void>()
 
 export function setSyncRefs(
@@ -35,6 +36,17 @@ export function setSyncRefs(
  *  arriving before session.created can be routed correctly. */
 export function registerSessionDirectory(sessionID: string, directory: string) {
   _registerSessionDirectory?.(sessionID, directory)
+}
+
+export function setDirectoryEventApplier(
+  applier: ((directory: string | null | undefined, event: Event) => void) | null,
+) {
+  _applyDirectoryEvent = applier
+}
+
+export function applySyncDirectoryEvent(directory: string | null | undefined, event: Event) {
+  if (!_applyDirectoryEvent) return
+  _applyDirectoryEvent(directory ?? _directory, event)
 }
 
 export function getSyncSDK(): OpencodeClient {

@@ -61,6 +61,12 @@ import { getAttachedSessionDirectory } from "./session-worktree-contract"
 import { setSessionOpener } from "./session-navigation"
 import { getRuntimeKey } from "@/lib/runtime-switch"
 import { rememberRuntimeLiveStatus } from "./runtime-live-memory"
+import {
+  resolveSessionAgentBackendId,
+  sendExternalAgentMessage,
+} from "@/lib/agentBackendDispatch"
+import { getBackendCapabilities, usesOpenCodeRuntime } from "@/lib/agentBackendCapabilities"
+import type { AgentBackendId } from "@/lib/agentBackendCapabilities"
 
 export type { AttachedFile }
 
@@ -82,6 +88,34 @@ export function routeMessage(params: {
   additionalParts?: Array<{ text: string; synthetic?: boolean; files?: Array<{ type: "file"; mime: string; url: string; filename: string }> }>
 }): Promise<void> {
   const requestDirectory = params.directory ?? undefined
+  const agentBackendId = resolveSessionAgentBackendId(
+    params.sessionId,
+    useSelectionStore.getState().getSessionAgentBackend(params.sessionId),
+  )
+
+  if (!usesOpenCodeRuntime(agentBackendId)) {
+    if (params.inputMode === "shell" || params.content.startsWith("/")) {
+      throw new Error(`Comandos shell e slash não são suportados para ${agentBackendId}`)
+    }
+
+    return optimisticSend({
+      sessionId: params.sessionId,
+      content: params.content,
+      providerID: params.providerID,
+      modelID: params.modelID,
+      agent: params.agent,
+      directory: requestDirectory,
+      files: params.files,
+      send: (messageID) => sendExternalAgentMessage({
+        backendId: agentBackendId,
+        sessionId: params.sessionId,
+        directory: requestDirectory ?? null,
+        prompt: params.content,
+        userMessageId: messageID,
+      }).then(() => undefined),
+    })
+  }
+
   if (params.inputMode === "shell") {
     return opencodeClient.shellSession({
       sessionId: params.sessionId,
@@ -192,6 +226,7 @@ export type NewSessionDraftState = {
   initialPrompt?: string
   syntheticParts?: SyntheticContextPart[]
   targetFolderId?: string
+  agentBackendId?: AgentBackendId
 }
 
 export type ViewportAnchor = {
@@ -238,6 +273,7 @@ export type SessionUIState = {
   restoreForRuntimeSwitch: (apiBaseUrl?: string | null) => void
   openNewSessionDraft: (options?: Partial<NewSessionDraftState>) => void
   closeNewSessionDraft: () => void
+  setDraftAgentBackend: (agentBackendId: AgentBackendId) => void
   setNewSessionDraftTarget: (target: { projectId?: string | null; selectedProjectId?: string | null; directoryOverride?: string | null }, options?: { force?: boolean }) => void
   setDraftPreserveDirectoryOverride: (value: boolean) => void
   acknowledgeSessionAbort: (sessionId: string) => void
@@ -374,6 +410,17 @@ const DEFAULT_DRAFT: NewSessionDraftState = {
   open: false,
   directoryOverride: null,
   parentID: null,
+  agentBackendId: useSelectionStore.getState().getDefaultAgentBackend(),
+}
+
+const assertOpenCodeTimelineSupported = (sessionId: string, feature: string) => {
+  const backendId = resolveSessionAgentBackendId(
+    sessionId,
+    useSelectionStore.getState().getSessionAgentBackend(sessionId),
+  )
+  if (!getBackendCapabilities(backendId).timelineUndo) {
+    throw new Error(`${feature} não está disponível para ${backendId}`)
+  }
 }
 
 const activeSessionByRuntime = new Map<string, string | null>()
@@ -698,11 +745,21 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         initialPrompt: undefined,
         syntheticParts: undefined,
         targetFolderId: undefined,
+        agentBackendId: useSelectionStore.getState().getDefaultAgentBackend(),
       }
     set({
       newSessionDraft: nextDraft,
     })
     writeRuntimeSessionMemory(runtimeMemoryKey(), { draft: nextDraft })
+  },
+
+  setDraftAgentBackend: (agentBackendId) => {
+    set((state) => ({
+      newSessionDraft: {
+        ...state.newSessionDraft,
+        agentBackendId,
+      },
+    }))
   },
 
   setNewSessionDraftTarget: (target) => {
@@ -922,7 +979,14 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         get().resolvePendingDraftWorktreeTarget(draft.pendingWorktreeRequestId, draftDirectoryOverride)
       }
 
-      const created = await get().createSession(draft.title, draftDirectoryOverride, draft.parentID ?? null)
+      const draftAgentBackend = draft.agentBackendId ?? useSelectionStore.getState().getDefaultAgentBackend()
+      const created = await createSessionAction(
+        draft.title,
+        draftDirectoryOverride,
+        draft.parentID ?? null,
+        undefined,
+        draftAgentBackend,
+      )
       if (!created?.id) throw new Error("Failed to create session")
 
       persistDraftTarget({
@@ -1082,11 +1146,12 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   createSession: async (title, directoryOverride, parentID, metadata) => {
     const draft = get().newSessionDraft
     const targetFolderId = draft.targetFolderId
+    const agentBackendId = draft.agentBackendId ?? useSelectionStore.getState().getDefaultAgentBackend()
     get().closeNewSessionDraft()
 
     try {
       const dir = directoryOverride ?? opencodeClient.getDirectory()
-      const session = await createSessionAction(title, dir, parentID ?? null, metadata)
+      const session = await createSessionAction(title, dir, parentID ?? null, metadata, agentBackendId)
       if (!session) return null
 
       if (targetFolderId) {
@@ -1161,6 +1226,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // handleSlashUndo — reads from sync, records history for redo
   // ---------------------------------------------------------------------------
   handleSlashUndo: async (sessionId) => {
+    assertOpenCodeTimelineSupported(sessionId, 'Undo')
     const messages = getSyncMessages(sessionId)
     const sessions = getSyncSessions()
     const currentSession = sessions.find((s) => s.id === sessionId)
@@ -1200,6 +1266,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // handleSlashRedo — moves the authoritative revert marker forward
   // ---------------------------------------------------------------------------
   handleSlashRedo: async (sessionId, options) => {
+    assertOpenCodeTimelineSupported(sessionId, 'Redo')
     if (options?.fullUnrevert) {
       const { unrevertSession } = await import("./session-actions")
       await unrevertSession(sessionId)
@@ -1240,6 +1307,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // forkFromMessage — delegates to session-actions (handles text + sidebar)
   // ---------------------------------------------------------------------------
   forkFromMessage: async (sessionId, messageId) => {
+    assertOpenCodeTimelineSupported(sessionId, 'Fork')
     const sessions = getSyncSessions()
     const existingSession = sessions.find((s) => s.id === sessionId)
     if (!existingSession) return
